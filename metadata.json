@@ -1,0 +1,6 @@
+{
+  "name": "NalarSheet",
+  "description": "AI pembelajar yang menyerap pengetahuan dari percakapan pengguna dan menyimpannya langsung di Google Sheets, lengkap dengan ekspor kode Python dan HTML/CSS/JS.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
