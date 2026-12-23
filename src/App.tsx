@@ -330,24 +330,71 @@ export default function App() {
     setIsSending(true);
 
     try {
-      const response = await fetch('/api/chat', {
+      const chatPayload = {
+        message: text,
+        history: messages.slice(-10).map((m) => ({ role: m.role, content: m.content })),
+        knowledge: knowledge.filter((k) => k.active),
+        autoLearn,
+        userName: 'Pengguna',
+      };
+
+      const encodeBase64Url = (obj: unknown) => {
+        const bytes = new TextEncoder().encode(JSON.stringify(obj));
+        let binary = '';
+        for (const b of bytes) binary += String.fromCharCode(b);
+        return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+      };
+
+      let response = await fetch('/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          message: text,
-          history: messages.slice(-10).map((m) => ({ role: m.role, content: m.content })),
-          knowledge: knowledge.filter((k) => k.active),
-          autoLearn,
-          userName: 'Pengguna',
-        }),
+        body: JSON.stringify(chatPayload),
       });
 
-      const rawText = await response.text();
+      let rawText = await response.text();
+
+      // Fallback to GET if an upstream proxy rejects POST with 405/404
+      if (response.status === 405 || response.status === 404 || !rawText.trim()) {
+        const compactPayload = {
+          message: text,
+          history: messages.slice(-4).map((m) => ({
+            role: m.role,
+            content: m.content.slice(0, 350),
+          })),
+          knowledge: knowledge.filter((k) => k.active).slice(-20).map((k) => ({
+            id: k.id,
+            category: k.category,
+            key: k.key,
+            content: k.content.slice(0, 220),
+            keywords: k.keywords,
+            active: k.active,
+          })),
+          autoLearn,
+          userName: 'Pengguna',
+        };
+        const encoded = encodeBase64Url(compactPayload);
+        if (encoded.length < 7000) {
+          response = await fetch(`/api/chat?data=${encodeURIComponent(encoded)}`, {
+            method: 'GET',
+          });
+          rawText = await response.text();
+        }
+      }
+
       if (!rawText.trim()) {
         throw new Error(
-          `Server tidak mengembalikan balasan (HTTP ${response.status}). Koneksi mungkin habis waktu, silakan coba kirim ulang.`
+          response.status === 405
+            ? `Alamat aplikasi saat ini menolak permintaan API (HTTP 405) di ${window.location.origin}. Pastikan membuka lewat tautan pratinjau Development / aplikasi dengan backend aktif.`
+            : `Server tidak mengembalikan balasan (HTTP ${response.status}). Silakan coba kirim ulang.`
         );
       }
+
+      if (rawText.trim().startsWith('<!doctype') || rawText.trim().startsWith('<html')) {
+        throw new Error(
+          `Backend AI tidak aktif pada alamat ini (${window.location.origin}) karena mengembalikan halaman HTML bukan data JSON. Buka lewat pratinjau Development agar server AI berjalan.`
+        );
+      }
+
       let data: {
         reply?: string;
         error?: string;

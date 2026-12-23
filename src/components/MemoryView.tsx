@@ -112,14 +112,35 @@ export function MemoryView({
     setBulkError(null);
     setBulkPreview([]);
     try {
-      const res = await fetch('/api/extract', {
+      let res = await fetch('/api/extract', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ rawText: bulkText.trim() }),
       });
-      const rawText = await res.text();
+      let rawText = await res.text();
+
+      if (res.status === 405 || res.status === 404 || !rawText.trim()) {
+        const bytes = new TextEncoder().encode(
+          JSON.stringify({ rawText: bulkText.trim().slice(0, 4500) })
+        );
+        let binary = '';
+        for (const b of bytes) binary += String.fromCharCode(b);
+        const encoded = btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+        if (encoded.length < 7000) {
+          res = await fetch(`/api/extract?data=${encodeURIComponent(encoded)}`, {
+            method: 'GET',
+          });
+          rawText = await res.text();
+        }
+      }
+
       if (!rawText.trim()) {
         throw new Error(`Server mengembalikan respons kosong (HTTP ${res.status}).`);
+      }
+      if (rawText.trim().startsWith('<!doctype') || rawText.trim().startsWith('<html')) {
+        throw new Error(
+          'Backend AI tidak aktif pada alamat ini. Buka melalui tautan pratinjau Development.'
+        );
       }
       let data: { items?: NewKnowledgePayload[]; error?: string };
       try {

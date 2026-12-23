@@ -133,9 +133,17 @@ app.get('/api/health', (_req, res) => {
   res.json({ ok: true, model: MODEL_NAME });
 });
 
-app.post('/api/chat', async (req, res) => {
+function decodeBase64UrlJson(raw: unknown): Record<string, unknown> {
+  const str = String(raw || '').trim();
+  if (!str) return {};
+  const b64 = str.replace(/-/g, '+').replace(/_/g, '/');
+  const padded = b64 + '='.repeat((4 - (b64.length % 4)) % 4);
+  const decoded = Buffer.from(padded, 'base64').toString('utf8');
+  return JSON.parse(decoded) as Record<string, unknown>;
+}
+
+async function handleChatRequest(body: Record<string, unknown>, res: express.Response) {
   try {
-    const body = req.body || {};
     const message = String(body.message || '').trim();
     const history = Array.isArray(body.history) ? body.history.slice(-10) : [];
     const knowledge = Array.isArray(body.knowledge) ? body.knowledge : [];
@@ -328,11 +336,23 @@ ${autoLearn && existingSummary ? `\nDAFTAR ID MEMORI LAMA:\n${existingSummary}` 
     const formatted = formatGeminiError(error);
     res.status(formatted.status).json({ error: formatted.message });
   }
+}
+
+app.post('/api/chat', (req, res) => {
+  void handleChatRequest((req.body || {}) as Record<string, unknown>, res);
 });
 
-app.post('/api/extract', async (req, res) => {
+app.get('/api/chat', (req, res) => {
   try {
-    const body = req.body || {};
+    const body = decodeBase64UrlJson(req.query.data);
+    void handleChatRequest(body, res);
+  } catch {
+    res.status(400).json({ error: 'Parameter permintaan tidak valid.' });
+  }
+});
+
+async function handleExtractRequest(body: Record<string, unknown>, res: express.Response) {
+  try {
     const rawText = String(body.rawText || '').trim();
     if (!rawText) {
       res.status(400).json({ error: 'Teks materi tidak boleh kosong.' });
@@ -403,6 +423,19 @@ ${rawText.slice(0, 12000)}
   } catch (error) {
     const formatted = formatGeminiError(error);
     res.status(formatted.status).json({ error: formatted.message });
+  }
+}
+
+app.post('/api/extract', (req, res) => {
+  void handleExtractRequest((req.body || {}) as Record<string, unknown>, res);
+});
+
+app.get('/api/extract', (req, res) => {
+  try {
+    const body = decodeBase64UrlJson(req.query.data);
+    void handleExtractRequest(body, res);
+  } catch {
+    res.status(400).json({ error: 'Parameter permintaan tidak valid.' });
   }
 });
 
@@ -506,6 +539,10 @@ app.post('/api/sheet-bridge', async (req, res) => {
         : 'Gagal menghubungi Google Apps Script.';
     res.status(500).json({ ok: false, error: msg });
   }
+});
+
+app.use('/api', (_req, res) => {
+  res.status(404).json({ error: 'Endpoint API tidak ditemukan.' });
 });
 
 async function start() {
