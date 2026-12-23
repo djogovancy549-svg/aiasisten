@@ -423,8 +423,7 @@ function isSafeAppsScriptUrl(rawUrl: string): boolean {
     return (
       parsed.protocol === 'https:' &&
       parsed.hostname === 'script.google.com' &&
-      parsed.pathname.startsWith('/macros/s/') &&
-      parsed.pathname.endsWith('/exec')
+      /^\/macros\/(?:u\/\d+\/)?s\/[a-zA-Z0-9_-]+\/exec\/?$/.test(parsed.pathname)
     );
   } catch {
     return false;
@@ -467,7 +466,7 @@ app.post('/api/sheet-bridge', async (req, res) => {
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
       body: JSON.stringify(forwardPayload),
       redirect: 'follow',
-      signal: AbortSignal.timeout(15000),
+      signal: AbortSignal.timeout(20000),
     });
 
     const rawText = await upstream.text();
@@ -484,15 +483,15 @@ app.post('/api/sheet-bridge', async (req, res) => {
         ok: false,
         error: looksLikeLogin
           ? 'Apps Script meminta login Google. Pastikan saat Deploy dipilih: "Yang memiliki akses: Siapa saja (Anyone)".'
-          : 'Respons dari Google Apps Script bukan JSON valid. Pastikan Anda sudah menempel kode Code.gs terbaru lalu melakukan Deploy versi baru.',
+          : `Respons dari Google Apps Script bukan JSON valid (HTTP ${upstream.status}). Pastikan sudah menempel Code.gs terbaru dan melakukan Deploy versi baru.`,
       });
       return;
     }
 
     if (!upstream.ok || parsed.ok === false) {
-      res.status(upstream.ok ? 400 : upstream.status).json({
+      res.status(upstream.ok ? 400 : 502).json({
         ok: false,
-        error: String(parsed.error || `Gagal mengakses Google Sheets (${upstream.status}).`),
+        error: String(parsed.error || `Gagal mengakses Google Sheets (HTTP ${upstream.status}).`),
       });
       return;
     }

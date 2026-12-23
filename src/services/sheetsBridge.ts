@@ -305,8 +305,7 @@ export function isValidAppsScriptUrl(url: string): boolean {
     return (
       parsed.protocol === 'https:' &&
       parsed.hostname === 'script.google.com' &&
-      parsed.pathname.startsWith('/macros/s/') &&
-      parsed.pathname.endsWith('/exec')
+      /^\/macros\/(?:u\/\d+\/)?s\/[a-zA-Z0-9_-]+\/exec\/?$/.test(parsed.pathname)
     );
   } catch {
     return false;
@@ -388,40 +387,86 @@ export interface BridgeResponse {
   error?: string;
 }
 
+function parseBridgeText(rawText: string, status: number): BridgeResponse {
+  if (!rawText.trim()) {
+    throw new Error(
+      `Google Apps Script mengembalikan respons kosong (HTTP ${status}). Pastikan URL berakhiran /exec dari Deployment Aplikasi Web dengan akses "Siapa saja (Anyone)".`
+    );
+  }
+  try {
+    return JSON.parse(rawText) as BridgeResponse;
+  } catch {
+    const looksLikeLogin =
+      rawText.includes('ServiceLogin') ||
+      rawText.includes('accounts.google.com') ||
+      rawText.trim().startsWith('<!DOCTYPE') ||
+      rawText.trim().startsWith('<html');
+    throw new Error(
+      looksLikeLogin
+        ? 'Apps Script meminta login Google. Pastikan saat Deploy dipilih: "Yang memiliki akses: Siapa saja (Anyone)".'
+        : `Respons bukan JSON valid (HTTP ${status}). Pastikan Code.gs terbaru sudah disimpan dan di-deploy sebagai versi baru.`
+    );
+  }
+}
+
+async function callBridgeDirect(
+  connection: Pick<SheetConnection, 'webAppUrl' | 'secret'>,
+  action: string,
+  payload: Record<string, unknown>
+): Promise<BridgeResponse> {
+  const directRes = await fetch(connection.webAppUrl.trim(), {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify({
+      action,
+      secret: connection.secret || '',
+      ...payload,
+    }),
+    redirect: 'follow',
+  });
+  const rawText = await directRes.text();
+  const data = parseBridgeText(rawText, directRes.status);
+  if (!directRes.ok || !data.ok) {
+    throw new Error(data.error || `Gagal menghubungi Google Sheets (HTTP ${directRes.status}).`);
+  }
+  return data;
+}
+
 async function callBridge(
   connection: Pick<SheetConnection, 'webAppUrl' | 'secret'>,
   action: string,
   payload: Record<string, unknown> = {}
 ): Promise<BridgeResponse> {
-  const res = await fetch('/api/sheet-bridge', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      webAppUrl: connection.webAppUrl,
-      secret: connection.secret || '',
-      action,
-      ...payload,
-    }),
-  });
-
-  const rawText = await res.text();
-  if (!rawText.trim()) {
-    throw new Error(
-      `Server mengembalikan respons kosong (HTTP ${res.status}). Silakan coba lagi sebentar.`
-    );
-  }
-  let data: BridgeResponse;
+  // Try server proxy first; automatically fall back to direct browser request
+  // if the proxy endpoint returns 404/405 or empty body (e.g., static preview host).
   try {
-    data = JSON.parse(rawText) as BridgeResponse;
-  } catch {
-    throw new Error(
-      `Respons tidak berformat JSON (HTTP ${res.status}). Periksa kembali URL Web App Apps Script Anda.`
-    );
+    const res = await fetch('/api/sheet-bridge', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        webAppUrl: connection.webAppUrl.trim(),
+        secret: connection.secret || '',
+        action,
+        ...payload,
+      }),
+    });
+
+    const rawText = await res.text();
+    if (res.status === 404 || res.status === 405 || !rawText.trim()) {
+      return await callBridgeDirect(connection, action, payload);
+    }
+
+    const data = parseBridgeText(rawText, res.status);
+    if (!res.ok || !data.ok) {
+      throw new Error(data.error || `Gagal menghubungi Google Sheets (HTTP ${res.status}).`);
+    }
+    return data;
+  } catch (err) {
+    if (err instanceof TypeError) {
+      return callBridgeDirect(connection, action, payload);
+    }
+    throw err;
   }
-  if (!res.ok || !data.ok) {
-    throw new Error(data.error || `Gagal menghubungi Google Sheets (${res.status}).`);
-  }
-  return data;
 }
 
 export async function bridgeLoadAll(
