@@ -164,7 +164,7 @@ export function MemoryView({
             Memori Pengetahuan
           </h1>
           <p className="mt-1 text-sm text-ink-secondary tabular-nums">
-            {entries.length} entri tersimpan di Google Sheets
+            {entries.length} entri memori tersimpan
             <span className="mx-2">·</span>
             {entries.filter((e) => e.active).length} aktif dipakai saat menjawab
           </p>
@@ -430,7 +430,7 @@ export function MemoryView({
                 disabled={isSaving || !formKey.trim() || !formContent.trim()}
                 className="whitespace-nowrap rounded-lg bg-accent px-4 py-2 text-sm font-semibold text-white hover:bg-accent-hover disabled:opacity-60"
               >
-                {editingEntry ? 'Lanjutkan Simpan' : isSaving ? 'Menyimpan...' : 'Simpan ke Sheets'}
+                {editingEntry ? 'Lanjutkan Simpan' : isSaving ? 'Menyimpan...' : 'Simpan Memori'}
               </button>
             </div>
           </form>

@@ -61,15 +61,12 @@ export interface ChatMessage {
   pendingUpdates?: LearnedItemResult[];
 }
 
-export interface SpreadsheetMeta {
-  spreadsheetId: string;
+export interface SheetConnection {
+  webAppUrl: string;
+  secret?: string;
   title: string;
   spreadsheetUrl: string;
-  tabNames: string[];
-  knowledgeSheetId: number | null;
-  chatSheetId: number | null;
-  hasKnowledgeTab: boolean;
-  hasChatTab: boolean;
+  lastSyncedAt?: string;
 }
 
 export interface ConfirmDialogState {

@@ -406,6 +406,109 @@ ${rawText.slice(0, 12000)}
   }
 });
 
+const ALLOWED_BRIDGE_ACTIONS = new Set([
+  'ping',
+  'load',
+  'addKnowledge',
+  'updateKnowledge',
+  'deleteKnowledge',
+  'appendMessages',
+  'clearMessages',
+  'syncAll',
+]);
+
+function isSafeAppsScriptUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl.trim());
+    return (
+      parsed.protocol === 'https:' &&
+      parsed.hostname === 'script.google.com' &&
+      parsed.pathname.startsWith('/macros/s/') &&
+      parsed.pathname.endsWith('/exec')
+    );
+  } catch {
+    return false;
+  }
+}
+
+app.post('/api/sheet-bridge', async (req, res) => {
+  try {
+    const body = req.body || {};
+    const webAppUrl = String(body.webAppUrl || '').trim();
+    const action = String(body.action || 'load').trim();
+
+    if (!isSafeAppsScriptUrl(webAppUrl)) {
+      res.status(400).json({
+        ok: false,
+        error:
+          'URL harus berupa alamat Aplikasi Web Google Apps Script yang valid (https://script.google.com/macros/s/.../exec).',
+      });
+      return;
+    }
+
+    if (!ALLOWED_BRIDGE_ACTIONS.has(action)) {
+      res.status(400).json({ ok: false, error: `Aksi tidak valid: ${action}` });
+      return;
+    }
+
+    const forwardPayload: Record<string, unknown> = {
+      action,
+      secret: String(body.secret || ''),
+    };
+    if (body.items !== undefined) forwardPayload.items = body.items;
+    if (body.entry !== undefined) forwardPayload.entry = body.entry;
+    if (body.id !== undefined) forwardPayload.id = body.id;
+    if (body.rowIndex !== undefined) forwardPayload.rowIndex = body.rowIndex;
+    if (body.messages !== undefined) forwardPayload.messages = body.messages;
+    if (body.knowledge !== undefined) forwardPayload.knowledge = body.knowledge;
+
+    const upstream = await fetch(webAppUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify(forwardPayload),
+      redirect: 'follow',
+      signal: AbortSignal.timeout(15000),
+    });
+
+    const rawText = await upstream.text();
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(rawText) as Record<string, unknown>;
+    } catch {
+      const looksLikeLogin =
+        rawText.includes('ServiceLogin') ||
+        rawText.includes('accounts.google.com') ||
+        rawText.trim().startsWith('<!DOCTYPE') ||
+        rawText.trim().startsWith('<html');
+      res.status(502).json({
+        ok: false,
+        error: looksLikeLogin
+          ? 'Apps Script meminta login Google. Pastikan saat Deploy dipilih: "Yang memiliki akses: Siapa saja (Anyone)".'
+          : 'Respons dari Google Apps Script bukan JSON valid. Pastikan Anda sudah menempel kode Code.gs terbaru lalu melakukan Deploy versi baru.',
+      });
+      return;
+    }
+
+    if (!upstream.ok || parsed.ok === false) {
+      res.status(upstream.ok ? 400 : upstream.status).json({
+        ok: false,
+        error: String(parsed.error || `Gagal mengakses Google Sheets (${upstream.status}).`),
+      });
+      return;
+    }
+
+    res.json(parsed);
+  } catch (error) {
+    const msg =
+      error instanceof Error
+        ? error.name === 'TimeoutError'
+          ? 'Koneksi ke Google Sheets melewati batas waktu (15 detik). Silakan coba lagi.'
+          : error.message
+        : 'Gagal menghubungi Google Apps Script.';
+    res.status(500).json({ ok: false, error: msg });
+  }
+});
+
 async function start() {
   const isProd = process.env.NODE_ENV === 'production';
 

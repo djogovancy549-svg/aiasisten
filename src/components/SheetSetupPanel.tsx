@@ -1,110 +1,122 @@
 import { useState, FormEvent } from 'react';
-import { ExternalLink, FileSpreadsheet, Link2, Plus, RefreshCw, Unlink } from 'lucide-react';
-import { SpreadsheetMeta } from '../types';
+import {
+  Check,
+  Copy,
+  ExternalLink,
+  RefreshCw,
+  Unlink,
+  UploadCloud,
+} from 'lucide-react';
+import { SheetConnection } from '../types';
+import { APPS_SCRIPT_CODE, isValidAppsScriptUrl } from '../services/sheetsBridge';
 
 interface SheetSetupPanelProps {
-  meta: SpreadsheetMeta | null;
+  connection: SheetConnection | null;
   knowledgeCount: number;
   chatCount: number;
   isLoading: boolean;
-  onCreateNew: (title: string) => Promise<void>;
-  onConnectExisting: (urlOrId: string) => Promise<void>;
-  onInitializeTabs: () => Promise<void>;
+  onConnect: (webAppUrl: string, secret: string) => Promise<void>;
   onRefresh: () => Promise<void>;
+  onSyncLocalToSheet: () => void;
   onDisconnect: () => void;
   error: string | null;
 }
 
 export function SheetSetupPanel({
-  meta,
+  connection,
   knowledgeCount,
   chatCount,
   isLoading,
-  onCreateNew,
-  onConnectExisting,
-  onInitializeTabs,
+  onConnect,
   onRefresh,
+  onSyncLocalToSheet,
   onDisconnect,
   error,
 }: SheetSetupPanelProps) {
-  const [newTitle, setNewTitle] = useState('Memori AI — NalarSheet');
-  const [existingInput, setExistingInput] = useState('');
-  const [submitting, setSubmitting] = useState<'create' | 'connect' | null>(null);
+  const [urlInput, setUrlInput] = useState(connection?.webAppUrl || '');
+  const [secretInput, setSecretInput] = useState(connection?.secret || '');
+  const [localError, setLocalError] = useState<string | null>(null);
+  const [copiedScript, setCopiedScript] = useState(false);
 
-  const handleCreate = async (e: FormEvent) => {
+  const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    setSubmitting('create');
+    setLocalError(null);
+    const trimmed = urlInput.trim();
+    if (!isValidAppsScriptUrl(trimmed)) {
+      setLocalError(
+        'Masukkan URL Aplikasi Web Google Apps Script yang diawali https://script.google.com/macros/s/ dan diakhiri /exec.'
+      );
+      return;
+    }
+    await onConnect(trimmed, secretInput.trim());
+  };
+
+  const handleCopyCode = async () => {
     try {
-      await onCreateNew(newTitle.trim() || 'Memori AI — NalarSheet');
-    } finally {
-      setSubmitting(null);
+      await navigator.clipboard.writeText(APPS_SCRIPT_CODE);
+      setCopiedScript(true);
+      setTimeout(() => setCopiedScript(false), 2000);
+    } catch {
+      // ignore clipboard errors
     }
   };
 
-  const handleConnect = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!existingInput.trim()) return;
-    setSubmitting('connect');
-    try {
-      await onConnectExisting(existingInput.trim());
-      setExistingInput('');
-    } finally {
-      setSubmitting(null);
-    }
-  };
+  const displayError = localError || error;
 
   return (
-    <div className="mx-auto w-full max-w-4xl space-y-8 p-6 lg:p-8">
+    <div className="mx-auto w-full max-w-5xl space-y-8 p-6 lg:p-8">
       <div>
         <h1 className="font-display text-2xl font-semibold tracking-tight text-ink">
-          Penyimpanan Google Sheets
+          Hubungkan Google Sheets Langsung
         </h1>
-        <p className="mt-1.5 text-sm leading-relaxed text-ink-secondary">
-          Semua fakta yang dipelajari AI dan riwayat obrolan disimpan langsung ke dua tab (
-          <span className="font-mono text-[13px] text-ink">Pengetahuan</span> dan{' '}
-          <span className="font-mono text-[13px] text-ink">Percakapan</span>) di Google Sheets
-          Anda.
+        <p className="mt-1.5 max-w-2xl text-sm leading-relaxed text-ink-secondary">
+          Tanpa login Google, tanpa Firebase, dan tanpa pengaturan Google Cloud Console. Cukup
+          tempelkan skrip <span className="font-mono text-[13px] text-ink">Code.gs</span> ke
+          spreadsheet Anda lalu masukkan URL Aplikasi Web-nya di sini.
         </p>
       </div>
 
-      {error && (
+      {displayError && (
         <div
           className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800"
           role="alert"
         >
-          {error}
+          {displayError}
         </div>
       )}
 
-      {meta && (
+      {connection && (
         <section className="rounded-xl border border-line bg-surface p-6">
           <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-start">
             <div className="min-w-0">
-              <p className="text-xs font-medium text-ink-muted">Spreadsheet aktif</p>
+              <p className="text-xs font-medium text-accent">Terhubung ke Google Sheets</p>
               <h2 className="mt-1 truncate font-display text-xl font-semibold text-ink">
-                {meta.title}
+                {connection.title}
               </h2>
               <p className="mt-1.5 text-xs text-ink-muted tabular-nums">
-                ID: <span className="font-mono">{meta.spreadsheetId}</span>
-                <span className="mx-2">·</span>
                 {knowledgeCount} baris memori
                 <span className="mx-2">·</span>
                 {chatCount} pesan tersimpan
-              </p>
-              <p className="mt-1 text-xs text-ink-muted">
-                Tab tersedia: {meta.tabNames.join(', ') || '—'}
+                {connection.lastSyncedAt && (
+                  <>
+                    <span className="mx-2">·</span>
+                    Terakhir sinkron: {connection.lastSyncedAt}
+                  </>
+                )}
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2 shrink-0">
-              <a
-                href={meta.spreadsheetUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg border border-line-strong bg-surface px-3.5 py-2 text-xs font-medium text-ink transition-colors hover:bg-surface-subtle"
-              >
-                <ExternalLink className="h-3.5 w-3.5" />
-                Buka di Google Sheets
-              </a>
+              {connection.spreadsheetUrl && (
+                <a
+                  href={connection.spreadsheetUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg border border-line-strong bg-surface px-3.5 py-2 text-xs font-medium text-ink transition-colors hover:bg-surface-subtle"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                  Buka Sheet
+                </a>
+              )}
               <button
                 type="button"
                 onClick={() => void onRefresh()}
@@ -116,6 +128,15 @@ export function SheetSetupPanel({
               </button>
               <button
                 type="button"
+                onClick={onSyncLocalToSheet}
+                disabled={isLoading}
+                className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg border border-line-strong bg-surface px-3.5 py-2 text-xs font-medium text-ink transition-colors hover:bg-surface-subtle disabled:opacity-60"
+              >
+                <UploadCloud className="h-3.5 w-3.5" />
+                Kirim ke Sheet
+              </button>
+              <button
+                type="button"
                 onClick={onDisconnect}
                 className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg border border-line-strong bg-surface px-3.5 py-2 text-xs font-medium text-red-700 transition-colors hover:bg-red-50"
               >
@@ -124,101 +145,117 @@ export function SheetSetupPanel({
               </button>
             </div>
           </div>
-
-          {(!meta.hasKnowledgeTab || !meta.hasChatTab) && (
-            <div className="mt-5 flex flex-col justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 p-4 sm:flex-row sm:items-center">
-              <div className="text-sm text-amber-900">
-                <p className="font-semibold">Struktur tab belum lengkap</p>
-                <p className="mt-0.5 text-xs text-amber-800">
-                  Tab yang belum ada:{' '}
-                  {[!meta.hasKnowledgeTab && 'Pengetahuan', !meta.hasChatTab && 'Percakapan']
-                    .filter(Boolean)
-                    .join(', ')}
-                  . Tambahkan sekarang agar penyimpanan otomatis dapat berjalan.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => void onInitializeTabs()}
-                disabled={isLoading}
-                className="whitespace-nowrap shrink-0 rounded-lg bg-accent px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-accent-hover disabled:opacity-60"
-              >
-                Siapkan Tab Otomatis
-              </button>
-            </div>
-          )}
         </section>
       )}
 
-      <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
-        <form
-          onSubmit={handleCreate}
-          className="flex flex-col rounded-xl border border-line bg-surface p-6"
-        >
-          <div className="flex items-center gap-2.5 text-ink">
-            <FileSpreadsheet className="h-5 w-5 text-accent" />
-            <h3 className="font-display text-base font-semibold">
-              {meta ? 'Buat Spreadsheet Baru' : 'Mulai dengan Spreadsheet Baru'}
-            </h3>
-          </div>
-          <p className="mt-2 text-sm leading-relaxed text-ink-secondary">
-            Sistem akan membuat Google Sheet baru lengkap dengan tab Pengetahuan dan Percakapan
-            serta baris judul kolom yang sudah terformat rapi.
-          </p>
-          <label htmlFor="new-sheet-title" className="mt-5 text-xs font-medium text-ink-secondary">
-            Nama spreadsheet
-          </label>
-          <input
-            id="new-sheet-title"
-            type="text"
-            value={newTitle}
-            onChange={(e) => setNewTitle(e.target.value)}
-            placeholder="Contoh: Memori AI Toko Kopi"
-            className="mt-1.5 rounded-lg border border-line-strong bg-surface px-3.5 py-2.5 text-sm text-ink placeholder:text-ink-muted focus:border-accent focus:outline-none"
-          />
-          <button
-            type="submit"
-            disabled={isLoading || submitting !== null}
-            className="mt-5 inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-accent px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-accent-hover disabled:opacity-60"
-          >
-            <Plus className="h-4 w-4" />
-            {submitting === 'create' ? 'Membuat spreadsheet...' : 'Buat Spreadsheet'}
-          </button>
-        </form>
+      {/* Step 1: Connect form */}
+      <form onSubmit={handleSubmit} className="rounded-xl border border-line bg-surface p-6">
+        <h2 className="font-display text-base font-semibold text-ink">
+          {connection ? 'Ganti URL Google Sheets' : 'Tempel URL Aplikasi Web Google Sheets'}
+        </h2>
+        <p className="mt-1 text-sm text-ink-secondary">
+          Sebelum terhubung, semua percakapan dan memori tetap berjalan dan tersimpan otomatis di
+          browser Anda. Setelah terhubung, setiap perubahan langsung tersimpan ke Google Sheets.
+        </p>
 
-        <form
-          onSubmit={handleConnect}
-          className="flex flex-col rounded-xl border border-line bg-surface p-6"
-        >
-          <div className="flex items-center gap-2.5 text-ink">
-            <Link2 className="h-5 w-5 text-accent" />
-            <h3 className="font-display text-base font-semibold">Hubungkan Spreadsheet Lama</h3>
+        <div className="mt-5 grid grid-cols-1 gap-4 md:grid-cols-12">
+          <div className="md:col-span-8">
+            <label htmlFor="bridge-url" className="text-xs font-medium text-ink-secondary">
+              URL Aplikasi Web Apps Script
+            </label>
+            <input
+              id="bridge-url"
+              type="url"
+              required
+              value={urlInput}
+              onChange={(e) => setUrlInput(e.target.value)}
+              placeholder="https://script.google.com/macros/s/AKfycb.../exec"
+              className="mt-1.5 w-full rounded-lg border border-line-strong bg-canvas px-3.5 py-2.5 font-mono text-[13px] text-ink placeholder:text-ink-muted focus:border-accent focus:bg-surface focus:outline-none"
+            />
           </div>
-          <p className="mt-2 text-sm leading-relaxed text-ink-secondary">
-            Tempel tautan lengkap atau ID Google Sheets yang sudah Anda miliki. Struktur tab akan
-            diperiksa terlebih dahulu sebelum perubahan apa pun dilakukan.
-          </p>
-          <label htmlFor="existing-sheet-id" className="mt-5 text-xs font-medium text-ink-secondary">
-            Tautan atau ID Spreadsheet
-          </label>
-          <input
-            id="existing-sheet-id"
-            type="text"
-            value={existingInput}
-            onChange={(e) => setExistingInput(e.target.value)}
-            placeholder="https://docs.google.com/spreadsheets/d/..."
-            className="mt-1.5 rounded-lg border border-line-strong bg-surface px-3.5 py-2.5 text-sm text-ink placeholder:text-ink-muted focus:border-accent focus:outline-none"
-          />
+          <div className="md:col-span-4">
+            <label htmlFor="bridge-secret" className="text-xs font-medium text-ink-secondary">
+              Kunci Keamanan (opsional)
+            </label>
+            <input
+              id="bridge-secret"
+              type="password"
+              value={secretInput}
+              onChange={(e) => setSecretInput(e.target.value)}
+              placeholder="Kosongkan jika tidak dipakai"
+              className="mt-1.5 w-full rounded-lg border border-line-strong bg-canvas px-3.5 py-2.5 text-sm text-ink placeholder:text-ink-muted focus:border-accent focus:bg-surface focus:outline-none"
+            />
+          </div>
+        </div>
+
+        <div className="mt-5 flex flex-wrap items-center gap-3">
           <button
             type="submit"
-            disabled={isLoading || submitting !== null || !existingInput.trim()}
-            className="mt-5 inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-line-strong bg-surface px-4 py-2.5 text-sm font-semibold text-ink transition-colors hover:bg-surface-subtle disabled:opacity-60"
+            disabled={isLoading || !urlInput.trim()}
+            className="whitespace-nowrap rounded-lg bg-accent px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-accent-hover disabled:opacity-60"
           >
-            <Link2 className="h-4 w-4" />
-            {submitting === 'connect' ? 'Memeriksa spreadsheet...' : 'Hubungkan'}
+            {isLoading ? 'Menghubungkan...' : 'Hubungkan & Uji Koneksi'}
           </button>
-        </form>
-      </div>
+          <a
+            href="https://sheets.new"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 whitespace-nowrap text-xs font-medium text-accent hover:underline"
+          >
+            <ExternalLink className="h-3.5 w-3.5" />
+            Buat Google Sheet baru (sheets.new)
+          </a>
+        </div>
+      </form>
+
+      {/* Step 2: Setup guide + copyable Code.gs */}
+      <section className="space-y-4">
+        <div className="grid grid-cols-1 gap-6 border-t border-line pt-6 md:grid-cols-3">
+          <div>
+            <p className="text-xs font-medium text-ink-muted">01. Buka Apps Script</p>
+            <p className="mt-1 text-sm leading-relaxed text-ink-secondary">
+              Buka spreadsheet Anda di Google Sheets, lalu klik menu{' '}
+              <strong className="font-semibold text-ink">Ekstensi &gt; Apps Script</strong>.
+            </p>
+          </div>
+          <div>
+            <p className="text-xs font-medium text-ink-muted">02. Tempel Kode</p>
+            <p className="mt-1 text-sm leading-relaxed text-ink-secondary">
+              Hapus isi bawaan di editor, tempel kode <span className="font-mono text-xs">Code.gs</span> di bawah ini, lalu tekan{' '}
+              <strong className="font-semibold text-ink">Simpan</strong>.
+            </p>
+          </div>
+          <div>
+            <p className="text-xs font-medium text-ink-muted">03. Terapkan Web App</p>
+            <p className="mt-1 text-sm leading-relaxed text-ink-secondary">
+              Klik <strong className="font-semibold text-ink">Terapkan &gt; Deployment baru &gt; Aplikasi web</strong>. Pilih{' '}
+              <strong className="font-semibold text-ink">Akses: Siapa saja</strong>, lalu salin URL{' '}
+              <span className="font-mono text-xs">/exec</span> ke atas.
+            </p>
+          </div>
+        </div>
+
+        <div className="overflow-hidden rounded-xl border border-slate-800 bg-slate-900">
+          <div className="flex items-center justify-between border-b border-slate-800 px-4 py-2.5 text-xs text-slate-400">
+            <span className="font-mono">Code.gs</span>
+            <button
+              type="button"
+              onClick={() => void handleCopyCode()}
+              className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-medium text-slate-200 transition-colors hover:bg-slate-800"
+            >
+              {copiedScript ? (
+                <Check className="h-3.5 w-3.5 text-emerald-400" />
+              ) : (
+                <Copy className="h-3.5 w-3.5" />
+              )}
+              {copiedScript ? 'Disalin' : 'Salin Code.gs'}
+            </button>
+          </div>
+          <pre className="max-h-[420px] overflow-auto p-4 font-mono text-[12.5px] leading-relaxed text-slate-100">
+            <code>{APPS_SCRIPT_CODE}</code>
+          </pre>
+        </div>
+      </section>
     </div>
   );
 }
