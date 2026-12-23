@@ -404,7 +404,20 @@ async function callBridge(
     }),
   });
 
-  const data = (await res.json()) as BridgeResponse;
+  const rawText = await res.text();
+  if (!rawText.trim()) {
+    throw new Error(
+      `Server mengembalikan respons kosong (HTTP ${res.status}). Silakan coba lagi sebentar.`
+    );
+  }
+  let data: BridgeResponse;
+  try {
+    data = JSON.parse(rawText) as BridgeResponse;
+  } catch {
+    throw new Error(
+      `Respons tidak berformat JSON (HTTP ${res.status}). Periksa kembali URL Web App Apps Script Anda.`
+    );
+  }
   if (!res.ok || !data.ok) {
     throw new Error(data.error || `Gagal menghubungi Google Sheets (${res.status}).`);
   }

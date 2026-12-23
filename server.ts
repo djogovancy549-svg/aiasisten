@@ -137,7 +137,7 @@ app.post('/api/chat', async (req, res) => {
   try {
     const body = req.body || {};
     const message = String(body.message || '').trim();
-    const history = Array.isArray(body.history) ? body.history.slice(-12) : [];
+    const history = Array.isArray(body.history) ? body.history.slice(-10) : [];
     const knowledge = Array.isArray(body.knowledge) ? body.knowledge : [];
     const autoLearn = body.autoLearn !== false;
     const userName = String(body.userName || 'Pengguna').trim();
@@ -148,7 +148,7 @@ app.post('/api/chat', async (req, res) => {
     }
 
     const ai = getGeminiClient();
-    const relevantKnowledge = rankKnowledge(knowledge, message, 45);
+    const relevantKnowledge = rankKnowledge(knowledge, message, 40);
 
     const knowledgeBlock =
       relevantKnowledge.length > 0
@@ -158,63 +158,105 @@ app.post('/api/chat', async (req, res) => {
                 `[${k.id}] (${k.category || 'Umum'}) Kunci: ${k.key}\nFakta: ${k.content}`
             )
             .join('\n\n')
-        : '(Belum ada pengetahuan yang tersimpan di Google Sheets pengguna.)';
+        : '(Belum ada pengetahuan yang tersimpan.)';
+
+    const existingSummary = relevantKnowledge
+      .slice(0, 35)
+      .map((k) => `- ID=${k.id} | Kunci="${k.key}"`)
+      .join('\n');
 
     const systemInstruction = `Kamu adalah NalarSheet, asisten AI pembelajar berbahasa Indonesia yang ramah, ringkas, dan akurat.
 Kamu juga ahli pemrograman Python, HTML, CSS, dan JavaScript.
 
 TUGAS UTAMA:
-1. Prioritaskan pengetahuan yang telah diajarkan pengguna dan tersimpan di Google Sheets mereka (tercantum di bawah ini) jika relevan dengan pertanyaan.
-2. Jika pengetahuan pengguna bertentangan dengan asumsi umum (misalnya fakta bisnis internal, preferensi pribadi, istilah khusus, aturan kerja, atau nama proyek), selalu ikuti pengetahuan pengguna.
-3. Jika pengguna baru saja mengajarkan fakta atau koreksi baru dalam pesan ini, akui dengan jelas bahwa kamu telah memahami dan mencatat informasi tersebut (jangan berpura-pura memiliki memori tersembunyi selain yang tertulis).
-4. Berikan jawaban terstruktur dan mudah dibaca. Gunakan blok kode Markdown (\`\`\`python, \`\`\`html, dll.) bila memberikan contoh kode.
-5. Jangan pernah mengarang ID memori. Saat mengacu ke memori yang ada, cukup sebutkan intinya secara alami.
+1. Prioritaskan pengetahuan yang telah diajarkan pengguna dan tersimpan di Google Sheets (tercantum di bawah ini) jika relevan dengan pertanyaan.
+2. Jika pengetahuan pengguna bertentangan dengan asumsi umum (misalnya fakta bisnis internal, preferensi pribadi, aturan kerja, atau nama proyek), selalu ikuti pengetahuan pengguna.
+3. Jika pengguna belum pernah mengajarkan fakta yang ditanyakan (misalnya jam buka toko atau harga satuan internal), katakan terus terang bahwa fakta itu belum tercatat di memori dan tawarkan agar pengguna mengajarkannya langsung.
+4. Jika pengguna baru saja mengajarkan fakta atau koreksi baru dalam pesan ini, akui dengan jelas bahwa kamu telah memahami dan mencatatnya.
+5. Gunakan blok kode Markdown (\`\`\`python, \`\`\`html, dll.) bila memberikan contoh kode.
+${
+  autoLearn
+    ? `
+ATURAN EKSTRAKSI MEMORI (isi array "learnedItems"):
+- Hanya isi jika PESAN TERAKHIR pengguna benar-benar memberikan informasi baru, fakta, definisi, preferensi pribadi, aturan, prosedur, jawaban atas pertanyaan, atau koreksi memori lama.
+- JANGAN ekstrak sapaan biasa ("halo", "terima kasih", "ok"), atau pertanyaan murni tanpa fakta baru ("toko buka jam berapa", "harga satuan pekerjaan jalan").
+- Jika suatu fakta adalah PEMBARUAN atau KOREKSI terhadap item lama, isi "action" = "update" dan "existingId" dengan ID yang tepat dari daftar.
+- Jika fakta benar-benar baru, isi "action" = "create" dan "existingId" = "".
+- Maksimal 3 item paling penting dan mandiri. Kategori pilih dari: "Fakta", "Preferensi", "Prosedur", "Istilah", "Pemrograman", "Bisnis", "FAQ", "Umum".`
+    : ''
+}
 
-PENGGUNA SAAT INI: ${userName}
+PENGGUNA: ${userName}
 
-MEMORI PENGETAHUAN DARI GOOGLE SHEETS:
-${knowledgeBlock}`;
+MEMORI PENGETAHUAN:
+${knowledgeBlock}
+${autoLearn && existingSummary ? `\nDAFTAR ID MEMORI LAMA:\n${existingSummary}` : ''}`;
 
-    // Build stateless multi-turn input steps
+    // Build alternating stateless multi-turn input steps (coalescing consecutive same-role turns)
     const inputSteps: InputStep[] = [];
+    const pushTurn = (role: 'user_input' | 'model_output', text: string) => {
+      const cleaned = text.trim();
+      if (!cleaned) return;
+      const prev = inputSteps[inputSteps.length - 1];
+      if (prev && prev.type === role) {
+        prev.content[0].text += `\n\n${cleaned}`;
+      } else {
+        inputSteps.push({ type: role, content: [{ type: 'text', text: cleaned }] });
+      }
+    };
+
     for (const turn of history) {
       const text = String(turn && turn.content ? turn.content : '').trim();
       if (!text) continue;
       if (turn.role === 'user') {
-        inputSteps.push({ type: 'user_input', content: [{ type: 'text', text }] });
+        pushTurn('user_input', text);
       } else if (turn.role === 'assistant') {
-        inputSteps.push({ type: 'model_output', content: [{ type: 'text', text }] });
+        pushTurn('model_output', text);
       }
     }
-    inputSteps.push({ type: 'user_input', content: [{ type: 'text', text: message }] });
+    pushTurn('user_input', message);
 
-    const replyInteraction = await runWithRetry(() =>
+    const interaction = await runWithRetry(() =>
       ai.interactions.create({
         model: MODEL_NAME,
         input: inputSteps,
         system_instruction: systemInstruction,
-        generation_config: { thinking_level: 'low' },
+        generation_config: { thinking_level: 'minimal' },
         store: false,
+        ...(autoLearn
+          ? {
+              response_format: {
+                type: 'text' as const,
+                mime_type: 'application/json' as const,
+                schema: {
+                  type: 'object',
+                  properties: {
+                    reply: { type: 'string' },
+                    learnedItems: {
+                      type: 'array',
+                      items: {
+                        type: 'object',
+                        properties: {
+                          action: { type: 'string', enum: ['create', 'update'] },
+                          existingId: { type: 'string' },
+                          category: { type: 'string' },
+                          key: { type: 'string' },
+                          content: { type: 'string' },
+                          keywords: { type: 'string' },
+                        },
+                        required: ['action', 'existingId', 'category', 'key', 'content', 'keywords'],
+                      },
+                    },
+                  },
+                  required: ['reply', 'learnedItems'],
+                },
+              },
+            }
+          : {}),
       })
     );
 
-    const replyText =
-      (replyInteraction.output_text && replyInteraction.output_text.trim()) ||
-      'Maaf, saya belum dapat menghasilkan jawaban untuk pesan tersebut.';
-
-    // Determine which stored knowledge items were likely referenced
-    const queryAndReplyTokens = new Set([...tokenize(message), ...tokenize(replyText)]);
-    const usedKnowledgeIds = relevantKnowledge
-      .filter((k) => {
-        const keyTokens = tokenize(k.key);
-        const contentTokens = tokenize(k.keywords || '');
-        const keyMatch = keyTokens.length > 0 && keyTokens.every((t) => queryAndReplyTokens.has(t));
-        const overlap = [...keyTokens, ...contentTokens].filter((t) => queryAndReplyTokens.has(t)).length;
-        return keyMatch || overlap >= 2;
-      })
-      .slice(0, 5)
-      .map((k) => String(k.id));
-
+    let replyText = '';
     let learnedItems: Array<{
       action: 'create' | 'update';
       existingId: string;
@@ -226,97 +268,55 @@ ${knowledgeBlock}`;
     let learnWarning: string | null = null;
 
     if (autoLearn) {
+      const rawJson = (interaction.output_text || '').trim();
       try {
-        const existingSummary = relevantKnowledge
-          .slice(0, 40)
-          .map((k) => `- ID=${k.id} | Kunci="${k.key}" | Fakta="${String(k.content).slice(0, 140)}"`)
-          .join('\n');
-
-        const extractionPrompt = `Analisis PESAN PENGGUNA berikut dan ekstrak pengetahuan baru yang layak disimpan ke basis memori jangka panjang AI (Google Sheets).
-
-ATURAN EKSTRAKSI:
-- Hanya ekstrak jika pengguna benar-benar memberikan informasi baru, fakta, definisi, preferensi pribadi, aturan, prosedur, jawaban atas pertanyaan, contoh kode/konvensi khusus, atau koreksi atas memori lama.
-- JANGAN ekstrak sapaan biasa ("halo", "terima kasih", "ok"), atau pertanyaan murni tanpa fakta baru ("apa itu python?").
-- Jika suatu fakta adalah PEMBARUAN atau KOREKSI terhadap item yang sudah ada di daftar memori lama, isi "action" = "update" dan "existingId" dengan ID yang tepat.
-- Jika fakta benar-benar baru, isi "action" = "create" dan "existingId" = "".
-- Maksimal 3 item paling penting dan ringkas. Tulis dalam bahasa Indonesia yang jelas dan mandiri (tanpa kata "tadi" atau "ini" yang ambigu).
-- Kategori pilih salah satu: "Fakta", "Preferensi", "Prosedur", "Istilah", "Pemrograman", "Bisnis", "FAQ", "Umum".
-
-MEMORI LAMA YANG RELEVAN:
-${existingSummary || '(kosong)'}
-
-KONTEKS PESAN AI SEBELUMNYA (jika ada):
-${history.length > 0 ? String(history[history.length - 1].content || '').slice(0, 300) : '(tidak ada)'}
-
-PESAN PENGGUNA:
-"""
-${message}
-"""`;
-
-        const extractInteraction = await runWithRetry(() =>
-          ai.interactions.create({
-            model: MODEL_NAME,
-            input: extractionPrompt,
-            system_instruction:
-              'Kamu adalah mesin ekstraksi pengetahuan yang teliti. Kembalikan JSON sesuai skema. Jika tidak ada pengetahuan baru yang layak disimpan, kembalikan array items kosong [].',
-            generation_config: { thinking_level: 'minimal' },
-            store: false,
-            response_format: {
-              type: 'text',
-              mime_type: 'application/json',
-              schema: {
-                type: 'object',
-                properties: {
-                  items: {
-                    type: 'array',
-                    items: {
-                      type: 'object',
-                      properties: {
-                        action: { type: 'string', enum: ['create', 'update'] },
-                        existingId: { type: 'string' },
-                        category: { type: 'string' },
-                        key: { type: 'string' },
-                        content: { type: 'string' },
-                        keywords: { type: 'string' },
-                      },
-                      required: ['action', 'existingId', 'category', 'key', 'content', 'keywords'],
-                    },
-                  },
-                },
-                required: ['items'],
-              },
-            },
-          })
-        );
-
-        const rawJson = (extractInteraction.output_text || '').trim();
-        if (rawJson) {
-          const parsed = JSON.parse(rawJson);
-          if (parsed && Array.isArray(parsed.items)) {
-            learnedItems = (parsed.items as ExtractedItem[])
-              .filter(
-                (it) =>
-                  it &&
-                  typeof it.key === 'string' &&
-                  it.key.trim().length > 0 &&
-                  typeof it.content === 'string' &&
-                  it.content.trim().length > 0
-              )
-              .slice(0, 3)
-              .map((it) => ({
-                action: it.action === 'update' && it.existingId ? 'update' : 'create',
-                existingId: String(it.existingId || '').trim(),
-                category: String(it.category || 'Umum').trim().slice(0, 40),
-                key: String(it.key || '').trim().slice(0, 140),
-                content: String(it.content || '').trim().slice(0, 2000),
-                keywords: String(it.keywords || '').trim().slice(0, 300),
-              }));
-          }
+        const parsed = rawJson ? JSON.parse(rawJson) : null;
+        if (parsed && typeof parsed.reply === 'string') {
+          replyText = parsed.reply.trim();
         }
-      } catch (extractErr) {
-        learnWarning = extractErr instanceof Error ? extractErr.message : 'Ekstraksi memori gagal.';
+        if (parsed && Array.isArray(parsed.learnedItems)) {
+          learnedItems = (parsed.learnedItems as ExtractedItem[])
+            .filter(
+              (it) =>
+                it &&
+                typeof it.key === 'string' &&
+                it.key.trim().length > 0 &&
+                typeof it.content === 'string' &&
+                it.content.trim().length > 0
+            )
+            .slice(0, 3)
+            .map((it) => ({
+              action: it.action === 'update' && it.existingId ? 'update' : 'create',
+              existingId: String(it.existingId || '').trim(),
+              category: String(it.category || 'Umum').trim().slice(0, 40),
+              key: String(it.key || '').trim().slice(0, 140),
+              content: String(it.content || '').trim().slice(0, 2000),
+              keywords: String(it.keywords || '').trim().slice(0, 300),
+            }));
+        }
+      } catch {
+        replyText = rawJson;
+        learnWarning = 'Format ekstraksi otomatis tidak sesuai, jawaban tetap ditampilkan.';
       }
+    } else {
+      replyText = (interaction.output_text || '').trim();
     }
+
+    if (!replyText) {
+      replyText = 'Maaf, saya belum dapat menghasilkan jawaban untuk pesan tersebut.';
+    }
+
+    const queryAndReplyTokens = new Set([...tokenize(message), ...tokenize(replyText)]);
+    const usedKnowledgeIds = relevantKnowledge
+      .filter((k) => {
+        const keyTokens = tokenize(k.key);
+        const contentTokens = tokenize(k.keywords || '');
+        const keyMatch = keyTokens.length > 0 && keyTokens.every((t) => queryAndReplyTokens.has(t));
+        const overlap = [...keyTokens, ...contentTokens].filter((t) => queryAndReplyTokens.has(t)).length;
+        return keyMatch || overlap >= 2;
+      })
+      .slice(0, 5)
+      .map((k) => String(k.id));
 
     res.json({
       reply: replyText,

@@ -342,7 +342,26 @@ export default function App() {
         }),
       });
 
-      const data = await response.json();
+      const rawText = await response.text();
+      if (!rawText.trim()) {
+        throw new Error(
+          `Server tidak mengembalikan balasan (HTTP ${response.status}). Koneksi mungkin habis waktu, silakan coba kirim ulang.`
+        );
+      }
+      let data: {
+        reply?: string;
+        error?: string;
+        usedKnowledgeIds?: string[];
+        learnedItems?: LearnedItemResult[];
+        learnWarning?: string | null;
+      };
+      try {
+        data = JSON.parse(rawText);
+      } catch {
+        throw new Error(
+          `Respons server tidak dapat dibaca (HTTP ${response.status}). Silakan coba kirim ulang.`
+        );
+      }
       if (!response.ok) {
         throw new Error(data.error || 'Gagal mendapatkan jawaban dari AI.');
       }

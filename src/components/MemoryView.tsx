@@ -117,7 +117,16 @@ export function MemoryView({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ rawText: bulkText.trim() }),
       });
-      const data = await res.json();
+      const rawText = await res.text();
+      if (!rawText.trim()) {
+        throw new Error(`Server mengembalikan respons kosong (HTTP ${res.status}).`);
+      }
+      let data: { items?: NewKnowledgePayload[]; error?: string };
+      try {
+        data = JSON.parse(rawText);
+      } catch {
+        throw new Error(`Respons server tidak valid (HTTP ${res.status}).`);
+      }
       if (!res.ok) {
         throw new Error(data.error || 'Gagal mengekstrak pengetahuan.');
       }
